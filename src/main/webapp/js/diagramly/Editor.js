@@ -351,6 +351,13 @@
 	Editor.configureOrigin = null;
 
 	/**
+	 * The editors of draw.io, which Edit of the lightbox and the viewers opens
+	 * and which serve their URL without a redirect to another origin (see
+	 * Editor.getEditOrigin in grapheditor/Editor.js).
+	 */
+	Editor.editOrigins = ['https://app.diagrams.net', 'https://test.draw.io'];
+
+	/**
 	 * Returns the target origin for the host's configuration in embed mode
 	 * (see Editor.configurationEditor): the origin of the configure message.
 	 * If that origin cannot be a target (opaque origins, which are 'null',
@@ -2552,6 +2559,41 @@
         {
     		return mxUtils.getValue(state.style, mxConstants.STYLE_EDGE, null) == 'entityRelationEdgeStyle';
         }},
+		// Separate parallel connectors (libavoidLanes) of auto-routed
+		// connectors, as the switch in Waypoints of the inline toolbar and the
+		// option of the Format panel: one step that routes them, 1 or 0
+		// (EditorUi.setAutoRouteLanes). dispKey and dispHint are the resources
+		// of its label and tooltip, dispName stays the English name (Edit Style)
+		{name: 'libavoidLanes', dispName: 'Separate parallel connectors', dispKey: 'separateParallelConnectors',
+			dispHint: 'separateParallelConnectorsHint', type: 'bool', defVal: false, isVisible: function(state, format)
+		{
+			return state.vertices.length == 0 && format.editorUi.isAutoRoutedEdges(state.edges);
+		}, getValue: function(state, format)
+		{
+			return (format.editorUi.getAutoRouteLanes(state.edges) == '1') ? '1' : '0';
+		}, valueChanged: function(newVal, input, state, format)
+		{
+			format.editorUi.setAutoRouteLanes(state.edges, newVal == '1');
+		}},
+		// Distance of the lanes (libavoidEdgeSpacing, model px) of auto-routed
+		// connectors whose lanes are on, right after their switch. defVal is
+		// LibavoidRouting.defaultEdgeSpacing, an empty field removes the key
+		// (clearToDefault) and min and max are the range of the routing, which
+		// takes the default for a value that is no number or not above 0
+		// (LibavoidRouting.edgeSpacingFor). The edit fires styleChanged, so
+		// the routing re-routes the lanes in the same step of Undo, and turns
+		// the lanes on explicitly where the distance alone turned them on
+		// (EditorUi.setAutoRouteLaneSpacing): an empty field kept no lanes
+		{name: 'libavoidEdgeSpacing', dispName: 'Spacing', dispKey: 'spacing',
+			dispHint: 'parallelConnectorSpacingHint', type: 'int', min: 1, max: 999,
+			defVal: 14, clearToDefault: true, isVisible: function(state, format)
+		{
+			return state.vertices.length == 0 && format.editorUi.isAutoRoutedEdges(state.edges) &&
+				format.editorUi.getAutoRouteLanes(state.edges) == '1';
+		}, valueChanged: function(newVal, input, state, format)
+		{
+			format.editorUi.setAutoRouteLaneSpacing(state.edges, newVal);
+		}},
         {name: 'fillOpacity', dispName: 'Fill opacity', type: 'int', min: 0, max: 100, defVal: 100},
         {name: 'strokeOpacity', dispName: 'Stroke opacity', type: 'int', min: 0, max: 100, defVal: 100},
         {name: 'startFill', dispName: 'Start fill', type: 'bool', defVal: true},
@@ -6130,6 +6172,65 @@
 	};
 
 	/**
+	 * Returns the text of key with params, a resource of its own for a label
+	 * that code joined of the resources in parts before (written in sentence
+	 * case, which a join cannot be), or fallback, the join of before, where
+	 * the resources of a configuration (Editor.configure) give a text for one
+	 * of parts in the current language and none for key, so that existing
+	 * configurations keep their texts there. Resources passed in params are
+	 * shown either way.
+	 */
+	Editor.getComposedResource = function(key, params, parts, fallback)
+	{
+		if (!Editor.isCustomResource(key))
+		{
+			for (var i = 0; i < parts.length; i++)
+			{
+				if (Editor.isCustomResource(parts[i]))
+				{
+					return fallback;
+				}
+			}
+		}
+
+		return mxResources.get(key, params, fallback);
+	};
+
+	/**
+	 * Returns true if Editor.customResources give a text for key in the
+	 * current language that Editor.applyCustomResources applies.
+	 */
+	Editor.isCustomResource = function(key)
+	{
+		var value = (Editor.customResources != null) ?
+			Editor.resolveCustomResource(Editor.customResources[key]) : null;
+
+		return typeof value === 'string' && value.indexOf('<') < 0;
+	};
+
+	/**
+	 * Returns the given value of Editor.customResources for the current
+	 * language: the value itself, or of a value with one entry per language
+	 * the entry of the lowercase current language, of the part before the
+	 * dash (eg. de for de-ch) or main, in this order.
+	 */
+	Editor.resolveCustomResource = function(value)
+	{
+		if (value != null && typeof value === 'object')
+		{
+			var lan = (mxClient.language != null) ?
+				mxClient.language.toLowerCase() : null;
+			var dash = (lan != null) ? lan.indexOf('-') : -1;
+
+			value = ((lan != null) ? value[lan] : null) ||
+				((dash > 0) ? value[lan.substring(0, dash)] : null) ||
+				value['main'];
+		}
+
+		return value;
+	};
+
+	/**
 	 * The resource keys that one name per command renamed (17 December 2026,
 	 * docs/fusion-glossary.md) and the keys that show their names now, so that
 	 * the texts of existing configurations for the old keys are kept. Not here
@@ -6165,28 +6266,16 @@
 
 	/**
 	 * Applies Editor.customResources to mxResources, see Editor.configure.
-	 * Values with one entry per language are resolved using the lowercase
-	 * current language, the part before the dash (eg. de for de-ch) or
-	 * main, in this order.
+	 * Values with one entry per language are resolved by
+	 * Editor.resolveCustomResource.
 	 */
 	Editor.applyCustomResources = function()
 	{
 		if (Editor.customResources != null)
 		{
-			var lan = (mxClient.language != null) ?
-				mxClient.language.toLowerCase() : null;
-			var dash = (lan != null) ? lan.indexOf('-') : -1;
-
 			for (var key in Editor.customResources)
 			{
-				var value = Editor.customResources[key];
-
-				if (value != null && typeof value === 'object')
-				{
-					value = ((lan != null) ? value[lan] : null) ||
-						((dash > 0) ? value[lan.substring(0, dash)] : null) ||
-						value['main'];
-				}
+				var value = Editor.resolveCustomResource(Editor.customResources[key]);
 
 				// Configured values are plain text since some resources
 				// are written as HTML, eg. menu items and alert links
@@ -11832,9 +11921,12 @@
 				
 				var td = document.createElement('td');
 				td.className = 'gePropRowCell';
-				var label = that.getPropertyName(mxResources.get(pDiplayName, null, pDiplayName), prop);
+				var label = that.getPropertyName((prop.dispKey != null && prop.index == null) ?
+					mxResources.get(prop.dispKey, null, pDiplayName) :
+					mxResources.get(pDiplayName, null, pDiplayName), prop);
 				mxUtils.write(td, label);
-				td.setAttribute('title', label);
+				td.setAttribute('title', (prop.dispHint != null) ?
+					mxResources.get(prop.dispHint, null, label) : label);
 
 				// Array items use the text of their parent row for filtering
 				row.filterText = (prop.parentRow != null && prop.parentRow.filterText != null) ?
@@ -12066,6 +12158,27 @@
 							// value (an empty value came back as 0, not auto).
 							var type = pType;
 
+							// A property that can be unset (clearToDefault) writes
+							// nothing for a field left untouched or holding text
+							// that is no number (badInput, its value is empty): it
+							// shows the default where the key is unset or the
+							// selected cells differ (mergeStyle), so writing it
+							// would replace their values or the default
+							if (prop.clearToDefault && (!edited ||
+								(input.validity != null && input.validity.badInput)))
+							{
+								return false;
+							}
+
+							// A cleared value removes the key where the property
+							// allows it (clearToDefault): its default applies again
+							if (prop.clearToDefault && inputVal.trim().length == 0)
+							{
+								applyStyleVal(pName, null, prop, null, input);
+
+								return;
+							}
+
 							// A cleared value means AUTO for auto-capable properties
 							// (jettySize) — only an explicitly entered 0 means 0 —
 							// and 0 for the other numeric types.
@@ -12119,14 +12232,20 @@
 						{
 							if (e.keyCode == 13)
 							{
-								setInputVal();
 								//set value triggers a redraw of the panel which removes the input
+								if (setInputVal() === false)
+								{
+									// Nothing to write: closes the field as a blur does
+									input.blur();
+								}
 							}
 						});
 
 						// Escape cancels the edit before the focus goes back to the
 						// diagram, which would apply the value (see EditorUi.keydownHandler)
 						var cancelled = false;
+						// Whether the value was typed in (see clearToDefault)
+						var edited = false;
 
 						mxEvent.addListener(input, 'keydown', function(e)
 						{
@@ -12140,6 +12259,7 @@
 						mxEvent.addListener(input, 'input', function()
 						{
 							cancelled = false;
+							edited = true;
 						});
 
 						input.focus();
@@ -12147,11 +12267,7 @@
 						//FF calls blur on focus! so set the event after focusing
 						mxEvent.addListener(input, 'blur', function()
 						{
-							if (!cancelled)
-							{
-								setInputVal();
-							}
-							else
+							if (cancelled || setInputVal() === false)
 							{
 								// Shows the value without the input as before the click
 								valueDiv.innerHTML = mxUtils.htmlEntities(
@@ -12377,7 +12493,8 @@
 							{
 								var propVal = state.style[dependentProps[i]];
 								dependentPropsDefVal.push(properties[dependentProps[i]].subDefVal);
-								dependentPropsVals.push(propVal != null? propVal.split(',') : []);
+								// A list of one number is a number in the style
+								dependentPropsVals.push(propVal != null? String(propVal).split(',') : []);
 							}
 						}
 						

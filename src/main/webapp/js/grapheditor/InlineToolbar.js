@@ -6130,7 +6130,12 @@ InlineToolbar.prototype.showConnStyleMenu = function(evt)
 		// Closes first, so that the popover shrinks where it is, towards its
 		// button, as a new route moves the toolbar (after that, see show)
 		this.hidePopover();
-		graph.getModel().beginUpdate();
+
+		// Reports the new styles like an arrange action (see
+		// Graph.beginArrange): a connector that a plain routing takes out of
+		// Auto-route leaves its lane, and the connectors left in it spread
+		// again in the same step (LibavoidRouting, as by the menu Waypoints)
+		var arrange = graph.beginArrange();
 
 		try
 		{
@@ -6167,7 +6172,7 @@ InlineToolbar.prototype.showConnStyleMenu = function(evt)
 		}
 		finally
 		{
-			graph.getModel().endUpdate();
+			graph.endArrange(arrange);
 		}
 
 		this.updateIcons();
@@ -6197,7 +6202,13 @@ InlineToolbar.prototype.showConnStyleMenu = function(evt)
 			routingItems.push({img: Format.libavoidImage.src, title: mxResources.get('libavoidAutoRoute'),
 				keys: [mxConstants.STYLE_EDGE, mxConstants.STYLE_CURVED, mxConstants.STYLE_NOEDGESTYLE, 'libavoidRouting'],
 				values: ['orthogonalEdgeStyle', null, null, '1'], reset: true,
-				postFn: function(graph, edges) { LibavoidRouting.autoReroute(graph, edges); }});
+				postFn: mxUtils.bind(this, function(graph, edges)
+				{
+					// In lanes (Separate parallel connectors, every theme) in
+					// the same step
+					this.editorUi.addAutoRouteLanes(edges);
+					LibavoidRouting.autoReroute(graph, edges);
+				})});
 		}
 
 		routingItems.push({img: Format.verticalElbowImage.src, title: mxResources.get('horizontal'),
@@ -6244,6 +6255,14 @@ InlineToolbar.prototype.showConnStyleMenu = function(evt)
 		this.buildIconGrid(body, routingItems,
 			this.getActiveIndexForImage(routingItems,
 				this.editorUi.getImageForEdgeStyle(style)), applyItem);
+	}
+
+	// Separate parallel connectors for auto-routed connectors (libavoidLanes)
+	var lanesRow = this.createAutoRouteLanesRow();
+
+	if (lanesRow != null)
+	{
+		body.appendChild(lanesRow);
 	}
 
 	// Clear Waypoints for connectors with waypoints
@@ -7011,11 +7030,12 @@ InlineToolbar.prototype.shapeEntries = null;
 /**
  * Returns the key of the shape in the given style for the shapes of the
  * shape picker: the name of the shape, and for rectangles whether the
- * corners are rounded. Labels, the default shape, are rectangles.
+ * corners are rounded. Labels, the default shape, are rectangles. The key is
+ * a string, also for a numeric name, which the stylesheet turns into a number.
  */
 InlineToolbar.prototype.getShapeKey = function(style)
 {
-	var shape = mxUtils.getValue(style, mxConstants.STYLE_SHAPE, mxConstants.SHAPE_LABEL);
+	var shape = String(mxUtils.getValue(style, mxConstants.STYLE_SHAPE, mxConstants.SHAPE_LABEL));
 
 	if (shape == mxConstants.SHAPE_LABEL)
 	{

@@ -2078,12 +2078,48 @@ Editor.prototype.getEditBlankUrl = function(params)
 }
 
 /**
+ * The origins of editors that serve their URL without a redirect to another
+ * origin, which editAsNew sends a diagram to only (see getEditOrigin). The
+ * application sets its editors (see diagramly/Editor.js).
+ */
+Editor.editOrigins = [];
+
+/**
+ * Returns the origin of the given URL of an editor (relative to the page)
+ * where it is the origin of this page or one of Editor.editOrigins, whose
+ * editor says ready from that origin, else null. Another server can redirect
+ * the editor to another origin (eg. the #base server of a viewer bundle, http
+ * to https or to www), and file: and the schemes of the desktop app have no
+ * origin to compare.
+ */
+Editor.getEditOrigin = function(url)
+{
+	try
+	{
+		var u = new URL(url, window.location.href);
+
+		return ((u.protocol == 'http:' || u.protocol == 'https:') &&
+			(u.origin == window.location.origin ||
+			mxUtils.indexOf(Editor.editOrigins, u.origin) >= 0)) ?
+			u.origin : null;
+	}
+	catch (e)
+	{
+		// No URL in the browser
+		return null;
+	}
+};
+
+/**
  * Opens the given XML in a new editor window with the optional title, in the
  * lightbox if lightbox is true, on the page with the given ID. effect is the
  * effect of the editor when it shows the diagram (pop, see the client mode of
- * App.start).
+ * App.start). If keepHash is true, the editor keeps the diagram until the
+ * first change, so that a refresh before shows it again (the copies of the
+ * new lightbox and viewer, see keepFileInHash in the editor of the app,
+ * which keeps it in the session of the tab, not in the URL).
  */
-Editor.prototype.editAsNew = function(xml, title, lightbox, pageId, effect)
+Editor.prototype.editAsNew = function(xml, title, lightbox, pageId, effect, keepHash)
 {
 	var p = (title != null) ? '?title=' + encodeURIComponent(title) : '';
 	
@@ -2105,18 +2141,28 @@ Editor.prototype.editAsNew = function(xml, title, lightbox, pageId, effect)
 	{
 		p += ((p.length > 0) ? '&' : '?') + 'effect=' + encodeURIComponent(effect);
 	}
+
+	if (keepHash)
+	{
+		p += ((p.length > 0) ? '&' : '?') + 'keepHash=1';
+	}
 	
 	if (!navigator.standalone &&
 		typeof window.postMessage !== 'undefined')
 	{
 		var wnd = null;
-		
+		var origin = Editor.getEditOrigin(this.getEditBlankUrl(''));
+
+		// Sends the diagram only to the editor of a known origin, not to a page
+		// of another origin that the window shows later and that says ready
+		// (an editor of another origin gets it as before, see getEditOrigin)
 		var l = mxUtils.bind(this, function(evt)
 		{
-			if (evt.data == 'ready' && evt.source == wnd)
+			if (evt.data == 'ready' && evt.source == wnd &&
+				(origin == null || evt.origin == origin))
 			{
 				mxEvent.removeListener(window, 'message', l);
-				wnd.postMessage(xml, '*');
+				wnd.postMessage(xml, (origin != null) ? origin : '*');
 			}
 		});
 
